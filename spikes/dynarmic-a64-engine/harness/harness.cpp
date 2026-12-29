@@ -98,7 +98,7 @@ struct Process final : A64::UserCallbacks {
         return p ? (uint8_t*)p + (va & 0xfff) : nullptr;
     }
     void note_fault(uint64_t a, bool w) {
-        if (fault_addr == ~0ull) { fault_addr = a; fault_is_write = w; jit->HaltExecution(); } else ++accesses_after_fault;
+        if (fault_addr == ~0ull) { fault_addr = a; fault_is_write = w; jit->HaltExecution(HaltReason::MemoryAbort); } else ++accesses_after_fault;
     }
     template <class T> T rd(uint64_t va) {
         ++slow_reads;
@@ -144,7 +144,7 @@ struct Process final : A64::UserCallbacks {
         for (size_t i = 0; i < n; ++i) memcpy(host(va + i * 4), &w[i], 4);
     }
     void start(uint64_t pc, uint64_t x2, uint64_t x3) {
-        jit->ClearHalt(); jit->SetPC(pc); jit->SetSP(0);
+        jit->ClearHalt(); jit->ClearHalt(HaltReason::MemoryAbort); jit->SetPC(pc); jit->SetSP(0);
         jit->SetRegister(2, x2); jit->SetRegister(3, x3);
         svcs.clear(); fault_addr = ~0ull; accesses_after_fault = 0;
     }
@@ -202,13 +202,14 @@ static void test_4k_in_16k() {
     p.start(kCodeBase, kDataBase + 0x1008, 3);
     p.run();
     CHECK(p.fault_addr == kDataBase + 0x1008 && p.fault_is_write, "unmapped 4K page faulted at %llx", (unsigned long long)p.fault_addr);
-    printf("  fault delivered via callback; guest accesses executed after the faulting one before Run() returned: %llu\n", (unsigned long long)p.accesses_after_fault);
+    CHECK(p.accesses_after_fault == 0, "precise abort: %llu guest accesses ran after the faulting one", (unsigned long long)p.accesses_after_fault);
+    printf("  fault delivered via callback, halted with MemoryAbort; guest accesses after the faulting one: %llu\n", (unsigned long long)p.accesses_after_fault);
     // Page-straddling 8-byte store across two guest pages whose host slices are NOT adjacent.
     p.map4k(kDataBase + 0x1000, arena.base + 2 * 4096);
     p.start(kCodeBase, kDataBase + 0x1ffc, 2);   // 8-byte store at 0x...1ffc crosses into guest page 2
     p.run();
     CHECK(p.fault_addr == ~0ull, "straddle store ok");
-    uint64_t lo, hi; memcpy(&lo, arena.base + 2 * 4096 + 0xffc, 4); memcpy(&hi, arena.base + 1 * 4096, 4);
+    uint64_t lo = 0, hi = 0; memcpy(&lo, arena.base + 2 * 4096 + 0xffc, 4); memcpy(&hi, arena.base + 1 * 4096, 4);
     CHECK(lo == 2 && hi == 0, "straddle split lo=%llu hi=%llu", (unsigned long long)lo, (unsigned long long)hi);
     printf("  page-straddle accesses went to callback (slow_writes=%llu) and landed in non-adjacent slices\n", (unsigned long long)p.slow_writes);
 }

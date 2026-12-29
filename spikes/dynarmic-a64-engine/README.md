@@ -23,10 +23,13 @@ Nothing from Dynarmic is vendored here. The patches apply to
 
 ## Reproduce
 
+Start at the yori repo root; `SPIKE` is this spike directory.
+
 ```sh
+SPIKE=$PWD/spikes/dynarmic-a64-engine   # from the yori repo root
 git clone https://github.com/azahar-emu/dynarmic && cd dynarmic && git checkout a466015
 git submodule update --init --depth 1 externals/{oaknut,mcl,fmt,robin-map,xbyak,zydis,zycore}
-git apply ../patches/0002-arm64-external-code-region-txm.patch      # iOS build only; skip for the x64 run
+git apply $SPIKE/patches/0002-arm64-external-code-region-txm.patch      # iOS build only; skip for the x64 run
 # Boost headers are required by this fork (icl, variant): pass -DBoost_INCLUDE_DIR=<dir containing boost/>
 pip install cmake ninja
 # iOS (device) static library, ~1 min:
@@ -36,8 +39,8 @@ cmake -S . -B build-ios -G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iph
 ninja -C build-ios
 # x86_64 macOS build (pristine tree, no patch 0002) for the host-side run:
 cmake -S . -B build-x64 -G Ninja -DCMAKE_OSX_ARCHITECTURES=x86_64 ... (same options) && ninja -C build-x64
-DYNARMIC_SRC=$PWD harness/build.sh build-x64 harness-x64 -arch x86_64 && ./harness-x64 50000000
-DYNARMIC_SRC=$PWD harness/build.sh build-ios harness-ios -target arm64-apple-ios17.0 -isysroot $(xcrun --sdk iphoneos --show-sdk-path)
+DYNARMIC_SRC=$PWD $SPIKE/harness/build.sh build-x64 harness-x64 -arch x86_64 && codesign -f -s - harness-x64 && ./harness-x64 50000000
+DYNARMIC_SRC=$PWD $SPIKE/harness/build.sh build-ios harness-ios -target arm64-apple-ios17.0 -isysroot $(xcrun --sdk iphoneos --show-sdk-path)
 # on an arm64 Mac or device only:   ./harness-ios --alias-jit     (exercises patch 0002 via MAP_JIT + vm_remap)
 ```
 
