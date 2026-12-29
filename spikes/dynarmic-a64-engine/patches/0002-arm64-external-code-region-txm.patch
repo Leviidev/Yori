@@ -1,0 +1,319 @@
+diff --git a/src/dynarmic/backend/arm64/a64_address_space.cpp b/src/dynarmic/backend/arm64/a64_address_space.cpp
+index d4fe9a9..24c25fd 100644
+--- a/src/dynarmic/backend/arm64/a64_address_space.cpp
++++ b/src/dynarmic/backend/arm64/a64_address_space.cpp
+@@ -322,7 +322,7 @@ static void* EmitExclusiveWrite128CallTrampoline(oaknut::CodeGenerator& code, co
+ }
+ 
+ A64AddressSpace::A64AddressSpace(const A64::UserConfig& conf)
+-        : AddressSpace(conf.code_cache_size)
++        : AddressSpace(conf.code_cache_size, conf.code_cache_rw, conf.code_cache_rx)
+         , conf(conf) {
+     EmitPrelude();
+ }
+diff --git a/src/dynarmic/backend/arm64/address_space.cpp b/src/dynarmic/backend/arm64/address_space.cpp
+index 2c7ae77..4c428be 100644
+--- a/src/dynarmic/backend/arm64/address_space.cpp
++++ b/src/dynarmic/backend/arm64/address_space.cpp
+@@ -20,17 +20,19 @@
+ 
+ namespace Dynarmic::Backend::Arm64 {
+ 
+-AddressSpace::AddressSpace(size_t code_cache_size)
++AddressSpace::AddressSpace(size_t code_cache_size, void* external_rw, void* external_rx)
+         : code_cache_size(code_cache_size)
+-        , mem(code_cache_size)
+-        , code(mem.ptr(), mem.ptr())
++        , mem(external_rx ? CodeRegion(static_cast<u32*>(external_rw), static_cast<u32*>(external_rx), code_cache_size) : CodeRegion(code_cache_size))
++        , code(mem.wptr(), mem.xptr())
+         , fastmem_manager(exception_handler) {
+     ASSERT_MSG(code_cache_size <= 128 * 1024 * 1024, "code_cache_size > 128 MiB not currently supported");
+ 
+-    exception_handler.Register(mem, code_cache_size);
+-    exception_handler.SetFastmemCallback([this](u64 host_pc) {
+-        return FastmemCallback(host_pc);
+-    });
++    if (!mem.external()) {
++        exception_handler.Register(mem.xptr(), code_cache_size);
++        exception_handler.SetFastmemCallback([this](u64 host_pc) {
++            return FastmemCallback(host_pc);
++        });
++    }
+ }
+ 
+ AddressSpace::~AddressSpace() = default;
+@@ -98,7 +100,7 @@ void AddressSpace::ClearCache() {
+ }
+ 
+ void AddressSpace::DumpDisassembly() const {
+-    for (u32* ptr = mem.ptr(); ptr < code.xptr<u32*>(); ptr++) {
++    for (u32* ptr = mem.xptr(); ptr < code.xptr<u32*>(); ptr++) {
+         std::printf("%s", Common::DisassembleAArch64(*ptr, mcl::bit_cast<u64>(ptr)).c_str());
+     }
+ }
+@@ -136,7 +138,7 @@ void AddressSpace::Link(EmittedBlockInfo& block_info) {
+     using namespace oaknut::util;
+ 
+     for (auto [ptr_offset, target] : block_info.relocations) {
+-        CodeGenerator c{mem.ptr(), mem.ptr()};
++        CodeGenerator c{mem.wptr(), mem.xptr()};
+         c.set_xptr(reinterpret_cast<u32*>(block_info.entry_point + ptr_offset));
+ 
+         switch (target) {
+@@ -276,7 +278,7 @@ void AddressSpace::LinkBlockLinks(const CodePtr entry_point, const CodePtr targe
+     using namespace oaknut::util;
+ 
+     for (auto [ptr_offset, type] : block_relocations_list) {
+-        CodeGenerator c{mem.ptr(), mem.ptr()};
++        CodeGenerator c{mem.wptr(), mem.xptr()};
+         c.set_xptr(reinterpret_cast<u32*>(entry_point + ptr_offset));
+ 
+         switch (type) {
+diff --git a/src/dynarmic/backend/arm64/address_space.h b/src/dynarmic/backend/arm64/address_space.h
+index 835566b..5d7a382 100644
+--- a/src/dynarmic/backend/arm64/address_space.h
++++ b/src/dynarmic/backend/arm64/address_space.h
+@@ -14,6 +14,7 @@
+ #include <tsl/robin_map.h>
+ #include <tsl/robin_set.h>
+ 
++#include "dynarmic/backend/arm64/code_region.h"
+ #include "dynarmic/backend/arm64/emit_arm64.h"
+ #include "dynarmic/backend/arm64/fastmem.h"
+ #include "dynarmic/interface/halt_reason.h"
+@@ -24,7 +25,7 @@ namespace Dynarmic::Backend::Arm64 {
+ 
+ class AddressSpace {
+ public:
+-    explicit AddressSpace(size_t code_cache_size);
++    explicit AddressSpace(size_t code_cache_size, void* external_rw = nullptr, void* external_rx = nullptr);
+     virtual ~AddressSpace();
+ 
+     virtual IR::Block GenerateIR(IR::LocationDescriptor) const = 0;
+@@ -70,7 +71,7 @@ protected:
+     FakeCall FastmemCallback(u64 host_pc);
+ 
+     const size_t code_cache_size;
+-    oaknut::CodeBlock mem;
++    CodeRegion mem;
+     oaknut::CodeGenerator code;
+ 
+     // A IR::LocationDescriptor will have one current CodePtr.
+diff --git a/src/dynarmic/backend/arm64/code_region.h b/src/dynarmic/backend/arm64/code_region.h
+new file mode 100644
+index 0000000..b3c760c
+--- /dev/null
++++ b/src/dynarmic/backend/arm64/code_region.h
+@@ -0,0 +1,64 @@
++/* Yori spike: executable-memory abstraction for the arm64 backend.
++ * SPDX-License-Identifier: 0BSD
++ */
++
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <memory>
++
++#include <oaknut/code_block.hpp>
++
++#if defined(__APPLE__)
++#    include <libkern/OSCacheControl.h>
++#endif
++
++namespace Dynarmic::Backend::Arm64 {
++
++// Either owns an oaknut::CodeBlock (MAP_JIT / mprotect flavours, as before) or wraps a caller-supplied
++// pair of aliases of the same physical pages: `wmem` (read/write) and `xmem` (read/execute).
++// The second form is what a TXM device offers: one debugger-granted RX region plus a vm_remap'd RW alias.
++// No protect()/unprotect() toggling is needed in that form and none is done.
++class CodeRegion final {
++public:
++    explicit CodeRegion(std::size_t size)
++            : owned(std::make_unique<oaknut::CodeBlock>(size)), w(owned->ptr()), x(owned->ptr()), bytes(size) {}
++
++    CodeRegion(std::uint32_t* wmem, std::uint32_t* xmem, std::size_t size)
++            : w(wmem), x(xmem), bytes(size) {}
++
++    std::uint32_t* wptr() const { return w; }
++    std::uint32_t* xptr() const { return x; }
++    std::size_t size() const { return bytes; }
++    bool external() const { return !owned; }
++
++    void protect() {
++        if (owned) owned->protect();
++    }
++    void unprotect() {
++        if (owned) owned->unprotect();
++    }
++
++    // `xaddr` is an address in the executable alias.
++    void invalidate(std::uint32_t* xaddr, std::size_t n) {
++        if (owned) {
++            owned->invalidate(xaddr, n);
++        } else {
++#if defined(__APPLE__)
++            sys_icache_invalidate(xaddr, n);
++#else
++            __builtin___clear_cache(reinterpret_cast<char*>(xaddr), reinterpret_cast<char*>(xaddr) + n);
++#endif
++        }
++    }
++    void invalidate_all() { invalidate(x, bytes); }
++
++private:
++    std::unique_ptr<oaknut::CodeBlock> owned;
++    std::uint32_t* w;
++    std::uint32_t* x;
++    std::size_t bytes;
++};
++
++}  // namespace Dynarmic::Backend::Arm64
+diff --git a/src/dynarmic/backend/exception_handler.h b/src/dynarmic/backend/exception_handler.h
+index ed5c41c..32d70e1 100644
+--- a/src/dynarmic/backend/exception_handler.h
++++ b/src/dynarmic/backend/exception_handler.h
+@@ -54,7 +54,7 @@ public:
+ #if defined(MCL_ARCHITECTURE_X86_64)
+     void Register(X64::BlockOfCode& code);
+ #elif defined(MCL_ARCHITECTURE_ARM64)
+-    void Register(oaknut::CodeBlock& mem, std::size_t mem_size);
++    void Register(std::uint32_t* mem, std::size_t mem_size);
+ #elif defined(MCL_ARCHITECTURE_RISCV)
+     void Register(RV64::CodeBlock& mem, std::size_t mem_size);
+ #else
+diff --git a/src/dynarmic/backend/exception_handler_generic.cpp b/src/dynarmic/backend/exception_handler_generic.cpp
+index ad7df25..4fe3dbf 100644
+--- a/src/dynarmic/backend/exception_handler_generic.cpp
++++ b/src/dynarmic/backend/exception_handler_generic.cpp
+@@ -18,7 +18,7 @@ void ExceptionHandler::Register(X64::BlockOfCode&) {
+     // Do nothing
+ }
+ #elif defined(MCL_ARCHITECTURE_ARM64)
+-void ExceptionHandler::Register(oaknut::CodeBlock&, std::size_t) {
++void ExceptionHandler::Register(std::uint32_t*, std::size_t) {
+     // Do nothing
+ }
+ #elif defined(MCL_ARCHITECTURE_RISCV)
+diff --git a/src/dynarmic/backend/exception_handler_macos.cpp b/src/dynarmic/backend/exception_handler_macos.cpp
+index bac8d9c..071168a 100644
+--- a/src/dynarmic/backend/exception_handler_macos.cpp
++++ b/src/dynarmic/backend/exception_handler_macos.cpp
+@@ -273,8 +273,8 @@ void ExceptionHandler::Register(X64::BlockOfCode& code) {
+     impl = std::make_unique<Impl>(code_begin, code_end);
+ }
+ #elif defined(MCL_ARCHITECTURE_ARM64)
+-void ExceptionHandler::Register(oaknut::CodeBlock& mem, std::size_t size) {
+-    const u64 code_begin = mcl::bit_cast<u64>(mem.ptr());
++void ExceptionHandler::Register(std::uint32_t* mem, std::size_t size) {
++    const u64 code_begin = mcl::bit_cast<u64>(mem);
+     const u64 code_end = code_begin + size;
+     impl = std::make_unique<Impl>(code_begin, code_end);
+ }
+diff --git a/src/dynarmic/backend/exception_handler_posix.cpp b/src/dynarmic/backend/exception_handler_posix.cpp
+index 2d6d6ea..1111caf 100644
+--- a/src/dynarmic/backend/exception_handler_posix.cpp
++++ b/src/dynarmic/backend/exception_handler_posix.cpp
+@@ -307,8 +307,8 @@ void ExceptionHandler::Register(X64::BlockOfCode& code) {
+     impl = std::make_unique<Impl>(code_begin, code_end);
+ }
+ #elif defined(MCL_ARCHITECTURE_ARM64)
+-void ExceptionHandler::Register(oaknut::CodeBlock& mem, std::size_t size) {
+-    const u64 code_begin = mcl::bit_cast<u64>(mem.ptr());
++void ExceptionHandler::Register(std::uint32_t* mem, std::size_t size) {
++    const u64 code_begin = mcl::bit_cast<u64>(mem);
+     const u64 code_end = code_begin + size;
+     impl = std::make_unique<Impl>(code_begin, code_end);
+ }
+diff --git a/src/dynarmic/common/spin_lock_arm64.cpp b/src/dynarmic/common/spin_lock_arm64.cpp
+index ccf807e..476c714 100644
+--- a/src/dynarmic/common/spin_lock_arm64.cpp
++++ b/src/dynarmic/common/spin_lock_arm64.cpp
+@@ -3,9 +3,6 @@
+  * SPDX-License-Identifier: 0BSD
+  */
+ 
+-#include <mutex>
+-
+-#include <oaknut/code_block.hpp>
+ #include <oaknut/oaknut.hpp>
+ 
+ #include "dynarmic/backend/arm64/abi.h"
+@@ -35,52 +32,18 @@ void EmitSpinLockUnlock(oaknut::CodeGenerator& code, oaknut::XReg ptr) {
+     code.STLR(WZR, ptr);
+ }
+ 
+-namespace {
+-
+-struct SpinLockImpl {
+-    SpinLockImpl();
+-
+-    void Initialize();
+-
+-    oaknut::CodeBlock mem;
+-    oaknut::CodeGenerator code;
+-
+-    void (*lock)(volatile int*);
+-    void (*unlock)(volatile int*);
+-};
+-
+-std::once_flag flag;
+-SpinLockImpl impl;
+-
+-SpinLockImpl::SpinLockImpl()
+-        : mem{4096}
+-        , code{mem.ptr(), mem.ptr()} {}
+-
+-void SpinLockImpl::Initialize() {
+-    mem.unprotect();
+-
+-    lock = code.xptr<void (*)(volatile int*)>();
+-    EmitSpinLockLock(code, X0);
+-    code.RET();
+-
+-    unlock = code.xptr<void (*)(volatile int*)>();
+-    EmitSpinLockUnlock(code, X0);
+-    code.RET();
+-
+-    mem.protect();
+-    mem.invalidate_all();
+-}
+-
+-}  // namespace
+-
++// Host-C++ spin lock. The previous implementation emitted its lock/unlock thunks into a private
++// 4 KiB executable page at first use, which cannot exist on a TXM device (the only executable
++// memory there is the one debugger-granted region).
+ void SpinLock::Lock() {
+-    std::call_once(flag, &SpinLockImpl::Initialize, impl);
+-    impl.lock(&storage);
++    while (__atomic_exchange_n(&storage, 1, __ATOMIC_ACQUIRE) != 0) {
++        while (__atomic_load_n(&storage, __ATOMIC_RELAXED) != 0) {
++        }
++    }
+ }
+ 
+ void SpinLock::Unlock() {
+-    std::call_once(flag, &SpinLockImpl::Initialize, impl);
+-    impl.unlock(&storage);
++    __atomic_store_n(&storage, 0, __ATOMIC_RELEASE);
+ }
+ 
+ }  // namespace Dynarmic
+diff --git a/src/dynarmic/interface/A64/config.h b/src/dynarmic/interface/A64/config.h
+index c8ed623..777e214 100644
+--- a/src/dynarmic/interface/A64/config.h
++++ b/src/dynarmic/interface/A64/config.h
+@@ -289,6 +289,12 @@ struct UserConfig {
+     // Maximum size is limited by the maximum length of a x86_64 / arm64 jump.
+     size_t code_cache_size = 128 * 1024 * 1024;  // bytes
+ 
++    /// W^X / TXM support (arm64 host only). When code_cache_rx is non-null the JIT does not allocate
++    /// its own code cache: it emits through code_cache_rw and executes from code_cache_rx, which must be two
++    /// aliases of the same code_cache_size bytes. No mprotect/pthread_jit_write_protect_np is ever issued.
++    void* code_cache_rw = nullptr;
++    void* code_cache_rx = nullptr;
++
+     /// Internal use only
+     bool very_verbose_debugging_output = false;
+ };

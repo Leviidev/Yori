@@ -1,0 +1,4 @@
+// generated from guest.s by gen_guest_h.py; do not edit
+#pragma once
+#include <cstdint>
+static const uint32_t kGuestCode[] = {0xd2800000, 0xd2800004, 0xaa0303e1, 0x91000400, 0xca000084, 0xf9000040, 0xf9400045, 0x8b050084, 0xeb01001f, 0x54ffff41, 0xd2800028, 0xd4000ee1, 0xd53be026, 0xd53bd047, 0xd2800048, 0xd4000001, 0x14000000};
