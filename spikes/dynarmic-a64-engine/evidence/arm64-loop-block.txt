@@ -1,0 +1,150 @@
+# arm64 code emitted by Dynarmic's arm64 backend for the guest loop (guest.s, block at guest pc 0x1000000c)
+
+Produced by running the arm64 backend's emitter on the x86_64 Mac (patch 0001, emit only, never executed) and
+disassembling the words with `llvm-objdump --triple arm64`. x24 = page table base, x27 = halt flag, x28 = JitState.
+Guest loop body (7 A64 instructions: add, eor, str, ldr, add, cmp, b.ne).
+
+## A) check_halt_on_memory_access = true (precise data aborts), 324 bytes, 81 host instructions
+    10d4:      	ldr	x19, [x28]
+    10d8:      	add	x20, x19, #0x1
+    10dc:      	str	x20, [x28]
+    10e0:      	ldr	x19, [x28, #0x20]
+    10e4:      	ldr	x20, [x28]
+    10e8:      	eor	x21, x19, x20
+    10ec:      	str	x21, [x28, #0x20]
+    10f0:      	ldr	x19, [x28, #0x10]
+    10f4:      	ldr	x20, [x28]
+    10f8:      	and	x16, x19, #0xfff
+    10fc:      	cmp	x16, #0xff8
+    1100:      	b.hi	0x11bc <ltmp0+0x11bc>
+    1104:      	lsr	x16, x19, #12
+    1108:      	tst	x16, #0xfffffffffff00000
+    110c:      	b.ne	0x11bc <ltmp0+0x11bc>
+    1110:      	ldr	x16, [x24, x16, lsl #3]
+    1114:      	cbz	x16, 0x11bc <ltmp0+0x11bc>
+    1118:      	and	x17, x19, #0xfff
+    111c:      	str	x20, [x16, x17]
+    1120:      	ldr	x19, [x28, #0x10]
+    1124:      	and	x16, x19, #0xfff
+    1128:      	cmp	x16, #0xff8
+    112c:      	b.hi	0x11e8 <ltmp0+0x11e8>
+    1130:      	lsr	x16, x19, #12
+    1134:      	tst	x16, #0xfffffffffff00000
+    1138:      	b.ne	0x11e8 <ltmp0+0x11e8>
+    113c:      	ldr	x16, [x24, x16, lsl #3]
+    1140:      	cbz	x16, 0x11e8 <ltmp0+0x11e8>
+    1144:      	and	x17, x19, #0xfff
+    1148:      	ldr	x20, [x16, x17]
+    114c:      	str	x20, [x28, #0x28]
+    1150:      	ldr	x19, [x28, #0x20]
+    1154:      	ldr	x20, [x28, #0x28]
+    1158:      	add	x21, x19, x20
+    115c:      	str	x21, [x28, #0x20]
+    1160:      	ldr	x19, [x28]
+    1164:      	ldr	x20, [x28, #0x8]
+    1168:      	subs	x21, x19, x20
+    116c:      	mrs	x19, NZCV
+    1170:      	str	w19, [x28, #0x108]
+    1174:      	ldr	w16, [x28, #0x108]
+    1178:      	msr	NZCV, x16
+    117c:      	b.ne	0x119c <ltmp0+0x119c>
+    1180:      	ldar	w16, [x27]
+    1184:      	cbnz	w16, 0x118c <ltmp0+0x118c>
+    1188:      	b	0x1218 <ltmp0+0x1218>
+    118c:      	mov	w16, #0x28              ; =40
+    1190:      	movk	w16, #0x1000, lsl #16
+    1194:      	str	x16, [x28, #0x100]
+    1198:      	b	0xefc <ltmp0+0xefc>
+    119c:      	ldar	w16, [x27]
+    11a0:      	cbnz	w16, 0x11a8 <ltmp0+0x11a8>
+    11a4:      	b	0x10d4 <ltmp0+0x10d4>
+    11a8:      	mov	w16, #0xc               ; =12
+    11ac:      	movk	w16, #0x1000, lsl #16
+    11b0:      	str	x16, [x28, #0x100]
+    11b4:      	b	0xefc <ltmp0+0xefc>
+    11b8:      	brk	#0
+    11bc:      	mov	x16, x19
+    11c0:      	mov	x17, x20
+    11c4:      	bl	0xa30 <ltmp0+0xa30>
+    11c8:      	ldar	x16, [x27]
+    11cc:      	tst	x16, #0x4
+    11d0:      	b.eq	0x1120 <ltmp0+0x1120>
+    11d4:      	mov	w16, #0x14              ; =20
+    11d8:      	movk	w16, #0x1000, lsl #16
+    11dc:      	str	x16, [x28, #0x100]
+    11e0:      	b	0xf28 <ltmp0+0xf28>
+    11e4:      	b	0x1120 <ltmp0+0x1120>
+    11e8:      	mov	x16, x19
+    11ec:      	bl	0x3c0 <ltmp0+0x3c0>
+    11f0:      	mov	x20, x16
+    11f4:      	ldar	x16, [x27]
+    11f8:      	tst	x16, #0x4
+    11fc:      	b.eq	0x114c <ltmp0+0x114c>
+    1200:      	mov	w16, #0x18              ; =24
+    1204:      	movk	w16, #0x1000, lsl #16
+    1208:      	str	x16, [x28, #0x100]
+    120c:      	b	0xf28 <ltmp0+0xf28>
+    1210:      	b	0x114c <ltmp0+0x114c>
+    1214:      	brk	#0
+
+## B) check_halt_on_memory_access = false, 240 bytes, 60 host instructions (39 on the hot loop-back path)
+    1068:      	ldr	x19, [x28]
+    106c:      	add	x20, x19, #0x1
+    1070:      	str	x20, [x28]
+    1074:      	ldr	x19, [x28, #0x20]
+    1078:      	eor	x21, x19, x20
+    107c:      	ldr	x19, [x28, #0x10]
+    1080:      	and	x16, x19, #0xfff
+    1084:      	cmp	x16, #0xff8
+    1088:      	b.hi	0x1134 <ltmp0+0x1134>
+    108c:      	lsr	x16, x19, #12
+    1090:      	tst	x16, #0xfffffffffff00000
+    1094:      	b.ne	0x1134 <ltmp0+0x1134>
+    1098:      	ldr	x16, [x24, x16, lsl #3]
+    109c:      	cbz	x16, 0x1134 <ltmp0+0x1134>
+    10a0:      	and	x17, x19, #0xfff
+    10a4:      	str	x20, [x16, x17]
+    10a8:      	and	x16, x19, #0xfff
+    10ac:      	cmp	x16, #0xff8
+    10b0:      	b.hi	0x1144 <ltmp0+0x1144>
+    10b4:      	lsr	x16, x19, #12
+    10b8:      	tst	x16, #0xfffffffffff00000
+    10bc:      	b.ne	0x1144 <ltmp0+0x1144>
+    10c0:      	ldr	x16, [x24, x16, lsl #3]
+    10c4:      	cbz	x16, 0x1144 <ltmp0+0x1144>
+    10c8:      	and	x17, x19, #0xfff
+    10cc:      	ldr	x22, [x16, x17]
+    10d0:      	str	x22, [x28, #0x28]
+    10d4:      	add	x19, x21, x22
+    10d8:      	str	x19, [x28, #0x20]
+    10dc:      	ldr	x19, [x28, #0x8]
+    10e0:      	subs	x21, x20, x19
+    10e4:      	mrs	x19, NZCV
+    10e8:      	str	w19, [x28, #0x108]
+    10ec:      	ldr	w16, [x28, #0x108]
+    10f0:      	msr	NZCV, x16
+    10f4:      	b.ne	0x1114 <ltmp0+0x1114>
+    10f8:      	ldar	w16, [x27]
+    10fc:      	cbnz	w16, 0x1104 <ltmp0+0x1104>
+    1100:      	b	0x1158 <ltmp0+0x1158>
+    1104:      	mov	w16, #0x28              ; =40
+    1108:      	movk	w16, #0x1000, lsl #16
+    110c:      	str	x16, [x28, #0x100]
+    1110:      	b	0xefc <ltmp0+0xefc>
+    1114:      	ldar	w16, [x27]
+    1118:      	cbnz	w16, 0x1120 <ltmp0+0x1120>
+    111c:      	b	0x1068 <ltmp0+0x1068>
+    1120:      	mov	w16, #0xc               ; =12
+    1124:      	movk	w16, #0x1000, lsl #16
+    1128:      	str	x16, [x28, #0x100]
+    112c:      	b	0xefc <ltmp0+0xefc>
+    1130:      	brk	#0
+    1134:      	mov	x16, x19
+    1138:      	mov	x17, x20
+    113c:      	bl	0xa30 <ltmp0+0xa30>
+    1140:      	b	0x10a8 <ltmp0+0x10a8>
+    1144:      	mov	x16, x19
+    1148:      	bl	0x3c0 <ltmp0+0x3c0>
+    114c:      	mov	x22, x16
+    1150:      	b	0x10d0 <ltmp0+0x10d0>
+    1154:      	brk	#0

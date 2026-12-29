@@ -1,0 +1,80 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 042982c..aa08ded 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -128,6 +128,10 @@ include(DetectArchitecture)
+ if (NOT DEFINED ARCHITECTURE)
+     message(FATAL_ERROR "Unsupported architecture encountered. Ending CMake generation.")
+ endif()
++if (DEFINED FORCE_ARCH)
++    set(ARCHITECTURE ${FORCE_ARCH})
++    set(DYNARMIC_MULTIARCH_BUILD 0)
++endif()
+ message(STATUS "Target architecture: ${ARCHITECTURE}")
+ 
+ # Forced use of individual bundled libraries for non-REQUIRED library is possible with e.g. cmake -DCMAKE_DISABLE_FIND_PACKAGE_fmt=ON ...
+diff --git a/src/dynarmic/backend/arm64/a64_address_space.cpp b/src/dynarmic/backend/arm64/a64_address_space.cpp
+index d4fe9a9..945bbc3 100644
+--- a/src/dynarmic/backend/arm64/a64_address_space.cpp
++++ b/src/dynarmic/backend/arm64/a64_address_space.cpp
+@@ -598,3 +598,22 @@ void A64AddressSpace::RegisterNewBasicBlock(const IR::Block& block, const Emitte
+ }
+ 
+ }  // namespace Dynarmic::Backend::Arm64
++
++#include <cstdio>
++namespace Dynarmic::Backend::Arm64 {
++void A64AddressSpace::DebugEmit(const std::vector<u64>& pcs, const char* path) {
++    UnprotectCodeMemory();
++    const u32* base = mem.ptr();
++    std::printf("prelude+header: %zu bytes\n", size_t(reinterpret_cast<const u8*>(code.xptr<u32*>()) - reinterpret_cast<const u8*>(base)));
++    for (u64 pc : pcs) {
++        const auto* before = code.xptr<u32*>();
++        const CodePtr entry = GetOrEmit(A64::LocationDescriptor{pc, FP::FPCR{}, false});
++        const auto* after = code.xptr<u32*>();
++        std::printf("block guest_pc=0x%llx host_off=0x%zx host_bytes=%zu\n", (unsigned long long)pc,
++                    size_t(reinterpret_cast<const u8*>(entry) - reinterpret_cast<const u8*>(base)), size_t(reinterpret_cast<const u8*>(after) - reinterpret_cast<const u8*>(before)));
++    }
++    FILE* f = std::fopen(path, "wb");
++    std::fwrite(base, 1, size_t(reinterpret_cast<const u8*>(code.xptr<u32*>()) - reinterpret_cast<const u8*>(base)), f);
++    std::fclose(f);
++}
++}  // namespace Dynarmic::Backend::Arm64
+diff --git a/src/dynarmic/backend/arm64/a64_address_space.h b/src/dynarmic/backend/arm64/a64_address_space.h
+index 86eae4d..98f47cd 100644
+--- a/src/dynarmic/backend/arm64/a64_address_space.h
++++ b/src/dynarmic/backend/arm64/a64_address_space.h
+@@ -20,6 +20,7 @@ public:
+     IR::Block GenerateIR(IR::LocationDescriptor) const override;
+ 
+     void InvalidateCacheRanges(const boost::icl::interval_set<u64>& ranges);
++    void DebugEmit(const std::vector<u64>& pcs, const char* path);
+ 
+ protected:
+     friend class A64Core;
+diff --git a/src/dynarmic/backend/arm64/a64_interface.cpp b/src/dynarmic/backend/arm64/a64_interface.cpp
+index 7d77167..3bc7f12 100644
+--- a/src/dynarmic/backend/arm64/a64_interface.cpp
++++ b/src/dynarmic/backend/arm64/a64_interface.cpp
+@@ -5,6 +5,8 @@
+ 
+ #include <memory>
+ #include <mutex>
++#include <cstdlib>
++#include <vector>
+ 
+ #include <boost/icl/interval_set.hpp>
+ #include <mcl/assert.hpp>
+@@ -30,6 +32,12 @@ struct Jit::Impl final {
+ 
+     HaltReason Run() {
+         ASSERT(!is_executing);
++        if (const char* e = std::getenv("DYN_EMIT_PCS")) {
++            std::vector<u64> pcs;
++            for (const char* q = e; *q;) { char* end; pcs.push_back(std::strtoull(q, &end, 16)); q = *end ? end + 1 : end; }
++            current_address_space.DebugEmit(pcs, std::getenv("DYN_EMIT_OUT"));
++            return HaltReason::UserDefined1;
++        }
+         PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&halt_reason)));
+ 
+         is_executing = true;

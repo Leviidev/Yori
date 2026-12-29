@@ -1,0 +1,34 @@
+# Harness output, Dynarmic x64 backend on the Mac Pro (AMD Ryzen/Xeon x86_64 hackintosh, macOS 26.x).
+# This is NOT the iOS arm64 backend. Captured while a sibling thread was compiling (load average 40-400),
+# so every timing is noisy; treat as order of magnitude only. Re-run on a quiet arm64 device for real numbers.
+
+## Run 1: functional checks, 5,000,000 iterations (all T1-T5 pass)
+host: x86_64 (Dynarmic x64 backend; NOT the iOS arm64 backend)
+host page size: 4096
+[T1] loop+SVC, page-table load/store fast path
+  guest loop: 5000000 iters, 35000012 guest instr, 0.0310 s => 1128.2 M guest instr/s (incl. one-time translate)
+  slow-path callbacks during loop: reads=0 writes=0 (0 => load/store stayed in JIT'd page-table fast path)
+[native] same loop as C on this host: 5000000 iters, 0.0030 s => 1662.0 M iter/s (x4=5000000)
+[T2] 4 KiB guest pages inside one 16 KiB host page, arbitrary remap, no mprotect/mmap
+  fault delivered via callback; guest accesses executed after the faulting one before Run() returned: 1
+  page-straddle accesses went to callback (slow_writes=3) and landed in non-adjacent slices
+[T3] two guest processes, same VAs, separate host backing, interleaved
+  per-process page table: 8 MiB virtual (32-bit space), RSS cost = touched slices only
+  distinct Jit instances -> distinct translation caches (no cross-process aliasing at same VA)
+[T4] guest code lives in guest memory (copied/translated, never executed in place); invalidate on rewrite
+  instruction fetches via MemoryReadCode callback: 46
+[T5] cold translation cost: straight-line guest code, 1 block per 16 instr
+  cold: 1.885 s for 262144 guest instr => 0.14 M guest instr/s translated+run; warm rerun 0.0013 s => 197 M instr/s
+  fetches via callback: 262145
+RESULT: ALL CHECKS PASSED
+
+## Runs 2-4: 50,000,000 iterations (check_halt_on_memory_access = true), same host, load average ~58
+guest loop: 350000012 guest instr, 0.2321 s => 1508.2 M guest instr/s   | native C loop 1765.5 M iter/s | cold translate 0.26 M instr/s
+guest loop: 350000012 guest instr, 0.2879 s => 1215.7 M guest instr/s   | native C loop 1558.6 M iter/s | cold translate 0.29 M instr/s
+guest loop: 350000012 guest instr, 0.2970 s => 1178.4 M guest instr/s   | native C loop 1363.0 M iter/s | cold translate 0.29 M instr/s
+## Run 5: NO_CHECK_HALT=1, 50,000,000 iterations
+guest loop: 350000012 guest instr, 0.3950 s => 886.1 M guest instr/s | cold translate 0.51 M instr/s (warm 720 M instr/s)
+
+# Not captured: a clean 100M-iteration run. Around 21:01 on the Mac, newly launched non-platform binaries
+# (including a trivial `int main(){puts("hi");}`) started hanging in uninterruptible (U) state and could
+# not be killed; see the report. That is a host problem, not a harness result.
